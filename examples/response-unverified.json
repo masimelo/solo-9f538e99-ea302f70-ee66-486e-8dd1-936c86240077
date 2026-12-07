@@ -1,0 +1,130 @@
+{
+  "status": "unverified",
+  "message": "浅历史额度内无法查实唯一合并基点，建议运行全量测试。",
+  "pinned": {
+    "target": {
+      "ref": "main",
+      "sha": "3edbb04a9e4264aea677aac56dac382f78fb20c6",
+      "short_sha": "3edbb04a9e",
+      "subject": "main: tune settings for production"
+    },
+    "source": {
+      "ref": "feature/login",
+      "sha": "0dea05d769adf8caa7018cb35b51a7608f2258f8",
+      "short_sha": "0dea05d769",
+      "subject": "login: add login endpoint tests"
+    }
+  },
+  "merge_base": null,
+  "changed_files": [],
+  "diff_stat": null,
+  "deepening": {
+    "budget": 5,
+    "total_layers": 5,
+    "target_layers": 3,
+    "source_layers": 2,
+    "budget_remaining": 0,
+    "supplemental_fetch_count": 5,
+    "fetch_log": [
+      {
+        "seq": 1,
+        "side": "target",
+        "layer": 1,
+        "generation_shas": [
+          "e2393ff97bc2249cfc1d2d4fe037a4fb5ff956ee"
+        ],
+        "missing_shas": [
+          "e2393ff97bc2249cfc1d2d4fe037a4fb5ff956ee"
+        ],
+        "fetch_invoked": true,
+        "added_commit_count": 1,
+        "ok": true,
+        "detail": null
+      },
+      {
+        "seq": 2,
+        "side": "source",
+        "layer": 1,
+        "generation_shas": [
+          "dd350ee5d45f475650a7dbd99a2ceff356312097"
+        ],
+        "missing_shas": [
+          "dd350ee5d45f475650a7dbd99a2ceff356312097"
+        ],
+        "fetch_invoked": true,
+        "added_commit_count": 1,
+        "ok": true,
+        "detail": null
+      },
+      {
+        "seq": 3,
+        "side": "target",
+        "layer": 2,
+        "generation_shas": [
+          "7cbcae1e60f06e8b8d3d1dc7ea29b012e29290eb"
+        ],
+        "missing_shas": [
+          "7cbcae1e60f06e8b8d3d1dc7ea29b012e29290eb"
+        ],
+        "fetch_invoked": true,
+        "added_commit_count": 1,
+        "ok": true,
+        "detail": null
+      },
+      {
+        "seq": 4,
+        "side": "source",
+        "layer": 2,
+        "generation_shas": [
+          "a1cea0bebd0609d7a44253ba67170ecd0e3a61c4"
+        ],
+        "missing_shas": [
+          "a1cea0bebd0609d7a44253ba67170ecd0e3a61c4"
+        ],
+        "fetch_invoked": true,
+        "added_commit_count": 1,
+        "ok": true,
+        "detail": null
+      },
+      {
+        "seq": 5,
+        "side": "target",
+        "layer": 3,
+        "generation_shas": [
+          "4d7b14c5c04c600b5661c5f07120d08736f902c8"
+        ],
+        "missing_shas": [
+          "4d7b14c5c04c600b5661c5f07120d08736f902c8"
+        ],
+        "fetch_invoked": true,
+        "added_commit_count": 1,
+        "ok": true,
+        "detail": null
+      }
+    ],
+    "initial_clone": {
+      "command": "git clone --depth=1 --no-single-branch --no-tags file://<sample> <tmp>",
+      "transport": "file:// (git-upload-pack, genuine shallow)",
+      "shallow_boundary_count": 3,
+      "shallow_boundaries": [
+        "0dea05d769adf8caa7018cb35b51a7608f2258f8",
+        "3edbb04a9e4264aea677aac56dac382f78fb20c6",
+        "8a921ec183cab8f7421c0cc06029dfb81d80b7cb"
+      ]
+    }
+  },
+  "verification": {
+    "criterion": "git merge-base --all 唯一候选 M；M 不在 .git/shallow 截断集合中（其父提交对象均已存在）；内置 DAG 复核结果与 git 一致。",
+    "merge_bases_all": [],
+    "candidate_is_shallow_boundary": null,
+    "python_crosscheck_match": true,
+    "blockers": [
+      "git merge-base --all 未返回共同祖先：当前浅历史仍在两端分叉点之前被截断，真正的合并基点尚未进入本地对象库。"
+    ]
+  },
+  "reason": "两端合计 5 层额度已用尽（目标端加深 3 层、提交侧加深 2 层，实际补取 5 次），仍不能查实唯一合并基点。git merge-base --all 未返回共同祖先：当前浅历史仍在两端分叉点之前被截断，真正的合并基点尚未进入本地对象库。 浅历史下 git 可能漏报或给出截断边界上的候选，不能据此选测试。",
+  "recommendation": "run_full_test_suite",
+  "recommendation_text": "建议对本次改动运行全量测试；也可提高 deepen 层数后重试，或对样例仓库执行完整克隆。",
+  "elapsed_ms": 399,
+  "workdir": "/tmp/ci-mergebase-queries/q-99303150c176"
+}

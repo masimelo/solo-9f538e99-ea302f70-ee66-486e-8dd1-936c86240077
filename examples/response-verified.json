@@ -1,0 +1,185 @@
+{
+  "status": "verified",
+  "message": "已查实唯一合并基点，可按基点到提交侧的改动文件选择测试。",
+  "pinned": {
+    "target": {
+      "ref": "main",
+      "sha": "3edbb04a9e4264aea677aac56dac382f78fb20c6",
+      "short_sha": "3edbb04a9e",
+      "subject": "main: tune settings for production"
+    },
+    "source": {
+      "ref": "feature/login",
+      "sha": "0dea05d769adf8caa7018cb35b51a7608f2258f8",
+      "short_sha": "0dea05d769",
+      "subject": "login: add login endpoint tests"
+    }
+  },
+  "merge_base": {
+    "sha": "e2393ff97bc2249cfc1d2d4fe037a4fb5ff956ee",
+    "short_sha": "e2393ff97b",
+    "subject": "main: add tracing middleware"
+  },
+  "changed_files": [
+    {
+      "path": "app/routers/__init__.py",
+      "old_path": null,
+      "status": "added",
+      "raw_status": "A"
+    },
+    {
+      "path": "app/routers/login.py",
+      "old_path": null,
+      "status": "added",
+      "raw_status": "A"
+    },
+    {
+      "path": "app/security.py",
+      "old_path": null,
+      "status": "added",
+      "raw_status": "A"
+    },
+    {
+      "path": "app/settings.py",
+      "old_path": null,
+      "status": "modified",
+      "raw_status": "M"
+    },
+    {
+      "path": "tests/test_login.py",
+      "old_path": null,
+      "status": "added",
+      "raw_status": "A"
+    }
+  ],
+  "diff_stat": {
+    "files": 5,
+    "insertions": 20,
+    "deletions": 1
+  },
+  "deepening": {
+    "budget": 6,
+    "total_layers": 6,
+    "target_layers": 3,
+    "source_layers": 3,
+    "budget_remaining": 0,
+    "supplemental_fetch_count": 6,
+    "fetch_log": [
+      {
+        "seq": 1,
+        "side": "target",
+        "layer": 1,
+        "generation_shas": [
+          "e2393ff97bc2249cfc1d2d4fe037a4fb5ff956ee"
+        ],
+        "missing_shas": [
+          "e2393ff97bc2249cfc1d2d4fe037a4fb5ff956ee"
+        ],
+        "fetch_invoked": true,
+        "added_commit_count": 1,
+        "ok": true,
+        "detail": null
+      },
+      {
+        "seq": 2,
+        "side": "source",
+        "layer": 1,
+        "generation_shas": [
+          "dd350ee5d45f475650a7dbd99a2ceff356312097"
+        ],
+        "missing_shas": [
+          "dd350ee5d45f475650a7dbd99a2ceff356312097"
+        ],
+        "fetch_invoked": true,
+        "added_commit_count": 1,
+        "ok": true,
+        "detail": null
+      },
+      {
+        "seq": 3,
+        "side": "target",
+        "layer": 2,
+        "generation_shas": [
+          "7cbcae1e60f06e8b8d3d1dc7ea29b012e29290eb"
+        ],
+        "missing_shas": [
+          "7cbcae1e60f06e8b8d3d1dc7ea29b012e29290eb"
+        ],
+        "fetch_invoked": true,
+        "added_commit_count": 1,
+        "ok": true,
+        "detail": null
+      },
+      {
+        "seq": 4,
+        "side": "source",
+        "layer": 2,
+        "generation_shas": [
+          "a1cea0bebd0609d7a44253ba67170ecd0e3a61c4"
+        ],
+        "missing_shas": [
+          "a1cea0bebd0609d7a44253ba67170ecd0e3a61c4"
+        ],
+        "fetch_invoked": true,
+        "added_commit_count": 1,
+        "ok": true,
+        "detail": null
+      },
+      {
+        "seq": 5,
+        "side": "target",
+        "layer": 3,
+        "generation_shas": [
+          "4d7b14c5c04c600b5661c5f07120d08736f902c8"
+        ],
+        "missing_shas": [
+          "4d7b14c5c04c600b5661c5f07120d08736f902c8"
+        ],
+        "fetch_invoked": true,
+        "added_commit_count": 1,
+        "ok": true,
+        "detail": null
+      },
+      {
+        "seq": 6,
+        "side": "source",
+        "layer": 3,
+        "generation_shas": [
+          "844fd3a4fe5ea13af4acda875e66013481af8583",
+          "e2393ff97bc2249cfc1d2d4fe037a4fb5ff956ee"
+        ],
+        "missing_shas": [
+          "844fd3a4fe5ea13af4acda875e66013481af8583"
+        ],
+        "fetch_invoked": true,
+        "added_commit_count": 1,
+        "ok": true,
+        "detail": null
+      }
+    ],
+    "initial_clone": {
+      "command": "git clone --depth=1 --no-single-branch --no-tags file://<sample> <tmp>",
+      "transport": "file:// (git-upload-pack, genuine shallow)",
+      "shallow_boundary_count": 3,
+      "shallow_boundaries": [
+        "0dea05d769adf8caa7018cb35b51a7608f2258f8",
+        "3edbb04a9e4264aea677aac56dac382f78fb20c6",
+        "8a921ec183cab8f7421c0cc06029dfb81d80b7cb"
+      ]
+    }
+  },
+  "verification": {
+    "criterion": "git merge-base --all 唯一候选 M；M 不在 .git/shallow 截断集合中（其父提交对象均已存在）；内置 DAG 复核结果与 git 一致。",
+    "merge_bases_all": [
+      "e2393ff97bc2249cfc1d2d4fe037a4fb5ff956ee"
+    ],
+    "candidate_is_shallow_boundary": false,
+    "python_crosscheck_match": true,
+    "blockers": []
+  },
+  "reason": null,
+  "recommendation": "selective_test_selection",
+  "recommendation_text": "可以只运行与 changed_files 相关的测试（已返回基点到提交侧的改动清单）。",
+  "elapsed_ms": 584,
+  "workdir": "/tmp/ci-mergebase-queries/q-f330a8c99135"
+}

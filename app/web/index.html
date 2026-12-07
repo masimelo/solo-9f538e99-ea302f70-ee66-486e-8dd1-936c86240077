@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>CI 合并基点 · 改动文件查询</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+         background: #f5f7fa; color: #1f2937; }
+  header { background: #0f2a43; color: #fff; padding: 20px 28px; }
+  header h1 { margin: 0 0 6px; font-size: 20px; }
+  header p { margin: 0; font-size: 13px; color: #b9cbe0; }
+  header a { color: #8fd0ff; }
+  main { max-width: 1080px; margin: 24px auto; padding: 0 20px; }
+  .card { background: #fff; border: 1px solid #e3e8ef; border-radius: 10px; padding: 20px 22px;
+          margin-bottom: 20px; box-shadow: 0 1px 2px rgba(15,42,67,.05); }
+  form { display: grid; grid-template-columns: 1fr 1fr 160px auto; gap: 14px; align-items: end; }
+  label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 600; color: #334155; }
+  select, input { padding: 9px 10px; border: 1px solid #cbd5e1; border-radius: 7px; font-size: 14px; background: #fff; }
+  button { padding: 10px 22px; border: 0; border-radius: 7px; background: #1d6fb8; color: #fff;
+           font-size: 14px; font-weight: 700; cursor: pointer; height: 39px; }
+  button:disabled { background: #94a3b8; cursor: wait; }
+  .hint { font-size: 12px; color: #64748b; margin-top: 8px; }
+  .banner { border-radius: 8px; padding: 14px 16px; font-size: 14px; margin-bottom: 16px; border: 1px solid; }
+  .banner.ok { background: #ecfdf5; border-color: #a7f3d0; color: #065f46; }
+  .banner.bad { background: #fef2f2; border-color: #fecaca; color: #991b1b; }
+  .banner h2 { margin: 0 0 6px; font-size: 16px; }
+  .grid2 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 12px 0; }
+  .stat { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 12px; }
+  .stat .k { font-size: 12px; color: #64748b; }
+  .stat .v { font-size: 18px; font-weight: 700; margin-top: 2px; word-break: break-all; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #eef2f7; }
+  th { color: #475569; font-size: 12px; background: #f8fafc; }
+  code { background: #eef2f7; padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+  .tag { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+  .tag.added { background: #dcfce7; color: #166534; }
+  .tag.modified { background: #fef9c3; color: #854d0e; }
+  .tag.deleted { background: #fee2e2; color: #991b1b; }
+  .tag.renamed { background: #ede9fe; color: #5b21b6; }
+  details { margin-top: 10px; }
+  summary { cursor: pointer; font-size: 13px; color: #1d6fb8; font-weight: 600; }
+  pre { background: #0f172a; color: #dbeafe; padding: 12px; border-radius: 8px; overflow auto;
+        font-size: 12px; max-height: 320px; overflow: auto; }
+  .muted { color: #64748b; font-size: 12px; }
+  ul.blocks { margin: 6px 0 0; padding-left: 20px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>CI 合并基点 · 按改动文件选测查询</h1>
+  <p>真实深度 1 浅克隆起步，按两端合计层数补取历史 · 交互式 API 文档：<a href="/docs" target="_blank">/docs</a> · 健康检查：<a href="/healthz" target="_blank">/healthz</a></p>
+</header>
+<main>
+  <section class="card">
+    <form id="qform">
+      <label>目标分支 target_branch
+        <select id="target_branch" name="target_branch"></select>
+      </label>
+      <label>提交分支 source_branch
+        <select id="source_branch" name="source_branch"></select>
+      </label>
+      <label>两端合计加深层数 budget
+        <input id="budget" name="budget" type="number" min="0" max="100" value="8" />
+      </label>
+      <button id="go" type="submit">受理查询</button>
+    </form>
+    <div class="hint">样例中真实唯一基点距两端各约 3 层：budget=6 可查实；budget ≤ 5 会判定无法查实并建议全量测试。</div>
+  </section>
+
+  <div id="result"></div>
+</main>
+
+<script>
+const STATUS_LABEL = {verified: "✅ 已查实唯一合并基点", unverified: "⚠️ 额度内无法查实合并基点"};
+const FILE_LABEL = {added: "新增", modified: "修改", deleted: "删除", renamed: "重命名", copied: "复制", type_changed: "类型变更", unknown: "未知"};
+
+async function loadBranches() {
+  try {
+    const r = await fetch('/api/v1/branches');
+    const branches = await r.json();
+    const t = document.getElementById('target_branch');
+    const s = document.getElementById('source_branch');
+    for (const b of branches) {
+      for (const sel of [t, s]) {
+        const o = document.createElement('option');
+        o.value = b.name; o.textContent = b.name + '  (' + b.sha.slice(0, 8) + ')';
+        sel.appendChild(o);
+      }
+    }
+    t.value = 'main';
+    s.value = 'feature/login';
+  } catch (e) {
+    document.getElementById('result').innerHTML =
+      '<div class="banner bad"><h2>无法加载分支列表</h2>' + e + '</div>';
+  }
+}
+
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+function render(d) {
+  const verified = d.status === 'verified';
+  let html = `<div class="banner ${verified ? 'ok' : 'bad'}">
+      <h2>${STATUS_LABEL[d.status] || d.status}</h2>
+      <div>${esc(d.message)}</div>
+      ${!verified && d.reason ? `<div style="margin-top:8px">${esc(d.reason)}</div>` : ''}
+      <div style="margin-top:8px"><b>建议：</b>${esc(d.recommendation_text)}</div>
+    </div>`;
+
+  html += `<section class="card"><h2 style="margin:0 0 10px;font-size:16px">受理固定的两端提交</h2>
+    <div class="grid2">
+      <div class="stat"><div class="k">目标端 ${esc(d.pinned.target.ref)}</div><div class="v" style="font-size:14px">${esc(d.pinned.target.short_sha)}</div><div class="muted">${esc(d.pinned.target.subject)}</div></div>
+      <div class="stat"><div class="k">提交侧 ${esc(d.pinned.source.ref)}</div><div class="v" style="font-size:14px">${esc(d.pinned.source.short_sha)}</div><div class="muted">${esc(d.pinned.source.subject)}</div></div>
+      <div class="stat"><div class="k">合并基点</div><div class="v" style="font-size:14px">${d.merge_base ? esc(d.merge_base.short_sha) : '—'}</div><div class="muted">${d.merge_base ? esc(d.merge_base.subject) : '未能查实'}</div></div>
+      <div class="stat"><div class="k">耗时</div><div class="v">${d.elapsed_ms} ms</div><div class="muted">工作目录已自动清理</div></div>
+    </div></section>`;
+
+  const dp = d.deepening;
+  html += `<section class="card"><h2 style="margin:0 0 10px;font-size:16px">加深与补取账目</h2>
+    <div class="grid2">
+      <div class="stat"><div class="k">额度 budget</div><div class="v">${dp.budget}</div></div>
+      <div class="stat"><div class="k">目标端加深层数</div><div class="v">${dp.target_layers}</div></div>
+      <div class="stat"><div class="k">提交侧加深层数</div><div class="v">${dp.source_layers}</div></div>
+      <div class="stat"><div class="k">实际补取次数（fetch）</div><div class="v">${dp.supplemental_fetch_count}</div></div>
+    </div>
+    <table><thead><tr><th>#</th><th>端</th><th>该端层</th><th>本层代提交</th><th>需补取</th><th>fetch</th><th>新增 commit</th></tr></thead><tbody>`;
+  for (const f of dp.fetch_log) {
+    html += `<tr><td>${f.seq}</td><td>${f.side === 'target' ? '目标' : '提交'}</td><td>${f.layer}</td>
+      <td><code>${f.generation_shas.map(s=>s.slice(0,8)).join(', ') || '∅'}</code></td>
+      <td><code>${f.missing_shas.map(s=>s.slice(0,8)).join(', ') || '无'}</code></td>
+      <td>${f.fetch_invoked ? '是' : '否'}</td><td>${f.added_commit_count}</td></tr>`;
+  }
+  html += `</tbody></table>
+    <details><summary>核验细节与阻断原因</summary><pre>${esc(JSON.stringify(d.verification, null, 2))}</pre></details>
+  </section>`;
+
+  if (verified) {
+    html += `<section class="card"><h2 style="margin:0 0 10px;font-size:16px">
+      基点 → 提交侧改动文件（${d.diff_stat.files} 个，+${d.diff_stat.insertions} / -${d.diff_stat.deletions}）</h2>
+      <table><thead><tr><th>状态</th><th>文件路径</th>${d.changed_files.some(f=>f.old_path) ? '<th>原路径</th>' : ''}</tr></thead><tbody>`;
+    for (const f of d.changed_files) {
+      html += `<tr><td><span class="tag ${f.status}">${FILE_LABEL[f.status] || f.status}</span> <span class="muted">${esc(f.raw_status)}</span></td>
+        <td><code>${esc(f.path)}</code></td>${d.changed_files.some(x=>x.old_path) ? `<td><code>${esc(f.old_path || '')}</code></td>` : ''}</tr>`;
+    }
+    html += `</tbody></table></section>`;
+  } else if (d.verification.blockers && d.verification.blockers.length) {
+    html += `<section class="card"><h2 style="margin:0 0 8px;font-size:16px">未能查实的原因</h2>
+      <ul class="blocks">${d.verification.blockers.map(b => `<li>${esc(b)}</li>`).join('')}</ul></section>`;
+  }
+
+  html += `<section class="card"><details><summary>原始 JSON 响应</summary><pre>${esc(JSON.stringify(d, null, 2))}</pre></details></section>`;
+  document.getElementById('result').innerHTML = html;
+}
+
+document.getElementById('qform').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const btn = document.getElementById('go');
+  btn.disabled = true; btn.textContent = '查询中…';
+  const params = new URLSearchParams({
+    target_branch: document.getElementById('target_branch').value,
+    source_branch: document.getElementById('source_branch').value,
+    budget: document.getElementById('budget').value,
+  });
+  try {
+    const r = await fetch('/api/v1/resolve?' + params.toString());
+    const d = await r.json();
+    if (!r.ok) {
+      document.getElementById('result').innerHTML =
+        '<div class="banner bad"><h2>请求失败 ' + r.status + '</h2><pre>' + esc(JSON.stringify(d, null, 2)) + '</pre></div>';
+    } else {
+      render(d);
+    }
+  } catch (e) {
+    document.getElementById('result').innerHTML =
+      '<div class="banner bad"><h2>网络错误</h2>' + esc(String(e)) + '</div>';
+  } finally {
+    btn.disabled = false; btn.textContent = '受理查询';
+  }
+});
+
+loadBranches();
+</script>
+</body>
+</html>

@@ -11,6 +11,10 @@ services:
       SAMPLE_REPO_PATH: /data/sample-repo
       QUERY_WORKROOT: /tmp/ci-mergebase-queries
       MAX_DEEPEN_BUDGET: "100"
+      # Same-moment branch pin protocol: bounded retries while a batch update
+      # lands; persistent churn -> 503 branch_state_conflict (retryable).
+      PIN_MAX_ATTEMPTS: "8"
+      PIN_RETRY_BASE_MS: "25"
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; r=urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3); sys.exit(0 if r.status == 200 else 1)"]

@@ -19,7 +19,12 @@ from fastapi.openapi.utils import get_openapi
 from fastapi.responses import HTMLResponse
 
 from .config import settings
-from .gitops import GitOperationError, MergeBaseResolver, UnknownBranchError
+from .gitops import (
+    BranchStateConflictError,
+    GitOperationError,
+    MergeBaseResolver,
+    UnknownBranchError,
+)
 from .schemas import BranchInfo, ResolveRequest, ResolveResponse
 
 WEB_INDEX = Path(__file__).resolve().parent / "web" / "index.html"
@@ -31,21 +36,60 @@ app = FastAPI(
         "在**真实深度 1 浅克隆**上按给定的两端合计加深层数补取历史，"
         "查实唯一合并基点后返回基点到提交侧的改动文件；"
         "额度内无法查实时返回原因并建议跑全量测试。\n\n"
+        "**成批更新安全**：受理时用单次 ref 扫描固定两端的同一时刻 SHA 对，"
+        "分支持续变动导致无法取得一致快照时返回 `503 branch_state_conflict`"
+        "（`retryable=true`，带 `Retry-After`）；固定后分支再推进也会按原 SHA 对"
+        "锚定补取，不会因浅仓缺少原提交而 502。\n\n"
         "在 `/docs` 中可直接选择 `target_branch`、`source_branch` 并填写 "
-        "`budget`（两端合计可加深层数）后执行。"
+        "`budget`（两端合计可加深层数）后执行；`target_sha`/`source_sha` 为"
+        "可选的显式固定 SHA，用于复现“固定后推进”。"
     ),
-    version="1.0.0",
+    version="1.1.0",
 )
 
 
 def get_resolver() -> MergeBaseResolver:
     """Default resolver backed by the configured sample repository."""
-    return MergeBaseResolver(settings.sample_repo_path, settings.work_root)
+    return MergeBaseResolver(
+        settings.sample_repo_path,
+        settings.work_root,
+        pin_max_attempts=settings.pin_max_attempts,
+        pin_retry_base_ms=settings.pin_retry_base_ms,
+    )
 
 
-def _run_resolve(resolver: MergeBaseResolver, target: str, source: str, budget: int) -> ResolveResponse:
+def _run_resolve(resolver: MergeBaseResolver, target: str, source: str, budget: int,
+                 target_sha: str | None = None, source_sha: str | None = None) -> ResolveResponse:
     try:
-        outcome = resolver.resolve(target, source, budget)
+        if target_sha is not None or source_sha is not None:
+            if not (target_sha and source_sha):
+                raise HTTPException(
+                    status_code=422,
+                    detail={
+                        "error": "invalid_request",
+                        "message": "target_sha 与 source_sha 必须同时提供（均为 40 位完整 SHA）。",
+                    },
+                )
+            outcome = resolver.resolve_shas(
+                target, source, target_sha.lower(), source_sha.lower(), budget,
+            )
+        else:
+            outcome = resolver.resolve(target, source, budget)
+    except BranchStateConflictError as exc:
+        # Persistent batch churn: no consistent same-moment pair could be
+        # pinned.  This is transient and the client should retry (GET/POST
+        # with the same branch names).
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "branch_state_conflict",
+                "retryable": True,
+                "message": str(exc),
+                "attempts": exc.attempts,
+                "observations": exc.observations,
+            },
+            headers={"Retry-After": "1"},
+        ) from exc
     except UnknownBranchError as exc:
         raise HTTPException(status_code=404, detail={"error": "unknown_branch", "message": str(exc)}) from exc
     except GitOperationError as exc:
@@ -84,21 +128,34 @@ def list_branches(resolver: MergeBaseResolver = Depends(get_resolver)) -> list[B
 def resolve_get(
     target_branch: str = Query(
         "main",
-        description="目标分支（CI 基准分支）。受理时固定为其当前完整 SHA。",
+        description="目标分支（CI 基准分支）。受理时与 source_branch 在同一时刻固定为完整 SHA 对。",
         examples=["main"],
     ),
     source_branch: str = Query(
         "feature/login",
-        description="提交分支（被评估的改动分支）。受理时固定为其当前完整 SHA。",
+        description="提交分支（被评估的改动分支）。受理时与 target_branch 在同一时刻固定为完整 SHA 对。",
         examples=["feature/login"],
     ),
     budget: int = Query(
         8, ge=0, le=settings.max_budget,
         description="两端合计可加深的历史层数（轮询分配，目标端先开始；0 = 仅深度 1 浅克隆）。",
     ),
+    target_sha: str | None = Query(
+        None,
+        pattern=r"^[0-9a-fA-F]{40}$",
+        description="可选：显式固定目标端 40 位 SHA（须与 source_sha 同时给出），用于复现固定后推进。",
+    ),
+    source_sha: str | None = Query(
+        None,
+        pattern=r"^[0-9a-fA-F]{40}$",
+        description="可选：显式固定提交侧 40 位 SHA（须与 target_sha 同时给出），用于复现固定后推进。",
+    ),
     resolver: MergeBaseResolver = Depends(get_resolver),
 ) -> ResolveResponse:
-    return _run_resolve(resolver, target_branch, source_branch, budget)
+    return _run_resolve(
+        resolver, target_branch, source_branch, budget,
+        target_sha=target_sha, source_sha=source_sha,
+    )
 
 
 @app.post("/api/v1/resolve", response_model=ResolveResponse, tags=["query"],
@@ -107,7 +164,10 @@ def resolve_post(
     body: ResolveRequest,
     resolver: MergeBaseResolver = Depends(get_resolver),
 ) -> ResolveResponse:
-    return _run_resolve(resolver, body.target_branch, body.source_branch, body.budget)
+    return _run_resolve(
+        resolver, body.target_branch, body.source_branch, body.budget,
+        target_sha=body.target_sha, source_sha=body.source_sha,
+    )
 
 
 @app.get("/", response_class=HTMLResponse, include_in_schema=False,
@@ -128,7 +188,7 @@ def _build_openapi() -> dict:
     # Inject the real branch names as enums so /docs renders dropdowns.
     branch_names: list[str] = []
     try:
-        resolver = MergeBaseResolver(settings.sample_repo_path, settings.work_root)
+        resolver = get_resolver()
         branch_names = [b["name"] for b in resolver.list_branches()]
     except Exception:  # noqa: BLE001 - schema customization must never break startup
         branch_names = []

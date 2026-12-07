@@ -32,6 +32,38 @@ Why layer fetches by parent SHA instead of ``git fetch --deepen=1``?
     written).  ``file://`` forces git-upload-pack and genuine shallow
     semantics.
 
+Concurrency / batch-update guarantees (the second fix round)
+------------------------------------------------------------
+
+When the two branches are advanced by a batch job while a query is in
+flight, resolving the two branch names with two separate ``rev-parse``
+calls can observe two *different moments* of the ref store and pin a
+mixed pair (new SHA on one end, old SHA on the other) — which can even
+collapse to an empty diff ("no changes").  We therefore:
+
+  * resolve **both refs in a single ``for-each-ref`` scan** and only accept
+    the pair after two consecutive scans return the same pair (a
+    same-instant, quiescent observation); the whole pin is retried with
+    bounded back-off;
+  * if the refs keep changing on every round (a persistent batch storm),
+    raise :class:`BranchStateConflictError` — the HTTP layer maps it to a
+    **503 retryable** response with ``Retry-After`` instead of guessing;
+  * once a pair is pinned we never re-resolve branch names: the query is
+    executed strictly for that SHA pair.
+
+A branch may advance *after* pinning and before/during the clone, so the
+genuine depth-1 clone is built from the **current** tips and may not
+contain the pinned endpoint commits at all (the old code then died in
+``cat-file`` and the API returned 502).  After cloning we run an explicit
+**endpoint anchoring** fetch for every pinned SHA that is missing
+(``phase="anchor", layer=0`` records, one real fetch per side).  As long
+as the original commit is still present in the origin repository (the
+fixture enables SHA-in-want), the full query completes for the pinned
+pair; the anchor fetches are recorded honestly but do **not** consume the
+ancestor-layer budget.  If a pinned commit is no longer advertised by the
+origin (history rewritten / pruned), the request ends as an explicit
+``unverified`` result with the reason and the full-test-suite advice.
+
 The per-request clone lives in a private temporary directory and is removed
 when the request finishes (unless ``keep_workdir`` is set, used by debugging).
 """
@@ -44,13 +76,26 @@ import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 Side = Literal["target", "source"]
 Status = Literal["verified", "unverified"]
+FetchPhase = Literal["anchor", "layer"]
 
 RECOMMEND_SELECTIVE = "selective_test_selection"
 RECOMMEND_FULL = "run_full_test_suite"
+
+# A fetch stderr containing any of these markers means the pinned object is
+# simply not offered by the origin anymore (rewritten/pruned), as opposed to
+# a transient git/transport failure.
+_MISSING_OBJECT_MARKERS = (
+    "not our ref",
+    "unadvertised object",
+    "couldn't find remote ref",
+    "no such object",
+    "missing object",
+    "object not found",
+)
 
 
 class UnknownBranchError(KeyError):
@@ -61,17 +106,54 @@ class GitOperationError(RuntimeError):
     """Raised when a required git invocation fails."""
 
 
+class BranchStateConflictError(RuntimeError):
+    """The two branch refs could not be observed as one consistent pair.
+
+    Raised by the same-moment pin protocol when the branches keep changing
+    across every retry round (a persistent batch update).  The caller is
+    expected to retry the request after a short delay.
+    """
+
+    retryable = True
+
+    def __init__(self, message: str, *, attempts: int,
+                 observations: list[dict[str, Any]]) -> None:
+        super().__init__(message)
+        self.attempts = attempts
+        self.observations = observations
+
+
+class PinnedCommitMissingError(RuntimeError):
+    """A pinned endpoint SHA is no longer available from the origin repo."""
+
+
+@dataclass(frozen=True)
+class PinnedEnd:
+    """One branch end fixed to an immutable full SHA at acceptance time."""
+
+    ref: str
+    sha: str
+    subject: str
+
+
+@dataclass(frozen=True)
+class PinnedPair:
+    target: PinnedEnd
+    source: PinnedEnd
+
+
 @dataclass
 class FetchRecord:
     seq: int
     side: Side
-    layer: int  # 1-based layer index on this side
+    layer: int  # 0 = endpoint anchoring fetch; >=1 = ancestor layer on this side
     generation_shas: list[str]          # the parent generation of this layer
     missing_shas: list[str]            # SHAs that had to be fetched
     fetch_invoked: bool                # whether a git fetch was actually run
     added_commit_count: int            # new commits reachable via refs afterwards
     ok: bool
     detail: str | None = None
+    phase: FetchPhase = "layer"
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -103,6 +185,7 @@ class ResolveOutcome:
     recommendation: str = RECOMMEND_FULL
     elapsed_ms: int = 0
     workdir: str | None = None
+    pinning: dict[str, Any] = field(default_factory=dict)
 
     @property
     def supplemental_fetch_count(self) -> int:
@@ -165,6 +248,7 @@ class ResolveOutcome:
             ),
             "elapsed_ms": self.elapsed_ms,
             "workdir": self.workdir,
+            "pinning": self.pinning,
         }
 
 
@@ -172,10 +256,17 @@ class MergeBaseResolver:
     """Runs one shallow-clone merge-base resolution per request."""
 
     def __init__(self, origin_repo: str | Path, work_root: str | Path,
-                 git_binary: str = "git") -> None:
+                 git_binary: str = "git", *,
+                 pin_max_attempts: int = 8,
+                 pin_retry_base_ms: int = 25,
+                 pin_sleeper: Callable[[float], None] = time.sleep) -> None:
         self.origin = Path(origin_repo).resolve()
         self.work_root = Path(work_root)
         self.git = git_binary
+        # Same-moment pin protocol tuning (bounded retries under batch churn).
+        self.pin_max_attempts = max(1, int(pin_max_attempts))
+        self.pin_retry_base_ms = max(0, int(pin_retry_base_ms))
+        self._pin_sleep = pin_sleeper
         self.work_root.mkdir(parents=True, exist_ok=True)
 
     # ------------------------------------------------------------------ git 基建
@@ -218,12 +309,20 @@ class MergeBaseResolver:
             branches.append({"name": name, "sha": sha, "subject": subject})
         return branches
 
-    def pin_branch(self, branch: str) -> tuple[str, str]:
-        """Resolve a branch name in the FULL origin repo and pin its tip SHA."""
+    @staticmethod
+    def _validate_branch_name(branch: str) -> None:
         if not branch or any(ch in branch for ch in (
             "..", " ", "\n", "\t", "~", "^", ":", "?", "*", "[", "\\"
         )):
             raise UnknownBranchError(f"非法分支名: {branch!r}")
+
+    def pin_branch(self, branch: str) -> tuple[str, str]:
+        """Resolve a branch name in the FULL origin repo and pin its tip SHA.
+
+        Kept for backward compatibility; the request path uses
+        :meth:`pin_pair` so both ends are observed together.
+        """
+        self._validate_branch_name(branch)
         proc = self._run(["rev-parse", "--verify", f"refs/heads/{branch}"],
                          cwd=self.origin, check=False)
         if proc.returncode != 0:
@@ -234,6 +333,141 @@ class MergeBaseResolver:
         sha = proc.stdout.strip()
         subject = self._run(["log", "-1", "--format=%s", sha], cwd=self.origin).stdout.strip()
         return sha, subject
+
+    def _ref_snapshot(self, branches: list[str]) -> dict[str, dict[str, str]]:
+        """Resolve ALL requested branch refs in ONE ``for-each-ref`` process.
+
+        A single ref-store scan is the closest userspace equivalent of
+        "both ends at the same moment": the two SHAs are emitted by one git
+        invocation instead of two independent ``rev-parse`` calls that a
+        batch updater could land between.  Returns ``{short_name: {sha,
+        subject}}`` for the refs that exist.
+        """
+        args = [
+            "for-each-ref",
+            "--format=%(refname:short)%09%(objectname)%09%(subject)",
+            *[f"refs/heads/{name}" for name in branches],
+        ]
+        proc = self._run(args, cwd=self.origin, check=False)
+        if proc.returncode != 0:
+            raise GitOperationError(
+                f"for-each-ref 固定分支状态失败: {branches}\n{proc.stderr}"
+            )
+        snapshot: dict[str, dict[str, str]] = {}
+        for line in proc.stdout.splitlines():
+            if not line.strip():
+                continue
+            parts = line.split("\t", 2)
+            if len(parts) >= 3:
+                name, sha, subject = parts[0], parts[1], parts[2]
+            elif len(parts) == 2:
+                name, sha = parts
+                subject = ""
+            else:
+                continue  # unparseable line; the existence check below raises
+            snapshot[name] = {"sha": sha.strip(), "subject": subject.strip()}
+        return snapshot
+
+    def _end_from_sha(self, ref: str, sha: str) -> PinnedEnd:
+        """Build a pinned end from an explicit full SHA (caller-supplied pin)."""
+        if not self._commit_present(sha, self.origin):
+            available = ", ".join(b["name"] for b in self.list_branches())
+            raise UnknownBranchError(
+                f"显式指定的 {ref} SHA {sha} 不是源仓库 {self.origin} 中的提交；"
+                f"可用分支：{available}"
+            )
+        subject = self._run(["log", "-1", "--format=%s", sha],
+                            cwd=self.origin).stdout.strip()
+        return PinnedEnd(ref=ref, sha=sha, subject=subject)
+
+    def pin_pair(self, target_branch: str, source_branch: str, *,
+                 max_attempts: int | None = None,
+                 pin_retry_base_ms: int | None = None) -> tuple[PinnedPair, dict[str, Any]]:
+        """Pin both branch ends from one consistent instant.
+
+        Protocol:
+
+        1. One ``for-each-ref`` scan resolves both refs together (a single
+           observation of the ref store).
+        2. Consecutive scans must return the *same pair*: that proves the two
+           refs were quiescent across the observation window, so the accepted
+           pair genuinely coexisted at one branch state.
+        3. A differing pair means a batch update is in flight; back off
+           exponentially and retry.  If every round sees movement (persistent
+           conflict), raise :class:`BranchStateConflictError` — the API
+           returns a retryable 503 instead of pinning a mixed pair.
+
+        Once this returns, callers must query strictly by the returned SHAs;
+        later branch advancement is handled by endpoint anchoring.
+        """
+        self._validate_branch_name(target_branch)
+        self._validate_branch_name(source_branch)
+        attempts_max = self.pin_max_attempts if max_attempts is None else max(1, int(max_attempts))
+        base_ms = self.pin_retry_base_ms if pin_retry_base_ms is None else max(0, int(pin_retry_base_ms))
+
+        started = time.monotonic()
+        observations: list[dict[str, Any]] = []
+        previous: tuple[str, str] | None = None
+        previous_snapshot: dict[str, dict[str, str]] | None = None
+
+        for attempt in range(1, attempts_max + 1):
+            snapshot = self._ref_snapshot([target_branch, source_branch])
+            missing = [name for name in (target_branch, source_branch) if name not in snapshot]
+            if missing:
+                available = ", ".join(b["name"] for b in self.list_branches())
+                raise UnknownBranchError(
+                    f"分支 {missing[0]!r} 不存在于样例仓库 {self.origin}；可用分支：{available}"
+                )
+            t_sha = snapshot[target_branch]["sha"]
+            s_sha = snapshot[source_branch]["sha"]
+            pair = (t_sha, s_sha)
+
+            if previous is not None and pair == previous:
+                waited_ms = int((time.monotonic() - started) * 1000)
+                report: dict[str, Any] = {
+                    "strategy": (
+                        "single for-each-ref scan resolves both refs; accepted only "
+                        "after two consecutive identical snapshots"
+                    ),
+                    "same_instant": True,
+                    "pin_attempts": attempt,
+                    "max_attempts": attempts_max,
+                    "pin_wait_ms": waited_ms,
+                    "changed_observations": observations,
+                    "conflict": False,
+                    "anchor_fetch_count": 0,
+                    "endpoint_presence": {},
+                }
+                return PinnedPair(
+                    target=PinnedEnd(target_branch, t_sha, snapshot[target_branch]["subject"]),
+                    source=PinnedEnd(source_branch, s_sha, snapshot[source_branch]["subject"]),
+                ), report
+
+            if previous_snapshot is not None:
+                observations.append({
+                    "attempt": attempt,
+                    "previous": {
+                        "target_sha": previous_snapshot[target_branch]["sha"],
+                        "source_sha": previous_snapshot[source_branch]["sha"],
+                    },
+                    "current": {"target_sha": t_sha, "source_sha": s_sha},
+                })
+            previous = pair
+            previous_snapshot = snapshot
+
+            if attempt < attempts_max:
+                delay_ms = min(base_ms * (2 ** (attempt - 1)), 500)
+                if delay_ms > 0:
+                    self._pin_sleep(delay_ms / 1000.0)
+
+        waited_ms = int((time.monotonic() - started) * 1000)
+        raise BranchStateConflictError(
+            f"两端分支状态在 {attempts_max} 轮同一时刻固定尝试中持续变化"
+            f"（目标 {target_branch} / 提交 {source_branch} 正被成批更新），"
+            "无法取得同一时刻的两端 SHA 对；请稍后重试本查询（GET/POST 均可）。",
+            attempts=attempts_max,
+            observations=observations,
+        )
 
     # ------------------------------------------------------------- 浅克隆与层推进
     def _create_shallow_clone(self, clone_dir: Path) -> dict[str, Any]:
@@ -378,6 +612,78 @@ class MergeBaseResolver:
             detail=detail,
         )
         return generation, record
+
+    # ------------------------------------------------------------- 固定端点锚定
+    def _fetch_anchor_record(self, repo: Path, side: Side, sha: str,
+                             seq: int) -> FetchRecord:
+        """Materialize one pinned endpoint commit in the shallow clone.
+
+        The depth-1 clone was taken from the *current* branch tips; when the
+        branches advanced after pinning, the pinned SHA is absent.  Fetch it
+        by exact SHA with ``--depth=1`` (the origin fixture enables
+        SHA-in-want; present-but-unadvertised rewrites are detected below).
+        This is an accounting ``phase="anchor"`` record at ``layer=0``: it
+        makes the pinned pair queryable but is not an ancestor-layer deepen.
+        """
+        side_cn = "目标端" if side == "target" else "提交侧"
+        before = self._commit_objects(repo)
+        proc = self._run(
+            ["fetch", "--quiet", "--no-tags", "--depth=1", self.origin_uri(), sha],
+            cwd=repo, check=False, timeout=300,
+        )
+        if proc.returncode != 0:
+            stderr = (proc.stderr or "")
+            low = stderr.lower()
+            if any(marker in low for marker in _MISSING_OBJECT_MARKERS):
+                raise PinnedCommitMissingError(
+                    f"受理时固定的{side_cn}提交 {sha[:10]}… 已不在源仓库的可取对象中"
+                    f"（分支可能被强制推送/历史重写，或对象已被回收）。"
+                    f"源库返回：{stderr.strip()[-300:]}"
+                )
+            raise GitOperationError(
+                f"固定端点锚定补取失败（{side_cn} {sha[:10]}）:\n{stderr}"
+            )
+        after = self._commit_objects(repo)
+        added = sorted(after - before)
+        # The targeted fetch leaves the SHA in .git/shallow with stale markers;
+        # reconcile exactly like the layer path.
+        self.reconcile_shallow(repo, extra=[sha])
+        return FetchRecord(
+            seq=seq,
+            side=side,
+            layer=0,
+            phase="anchor",
+            generation_shas=[sha],
+            missing_shas=[sha],
+            fetch_invoked=True,
+            added_commit_count=len(added),
+            ok=True,
+            detail=(proc.stderr.strip() or None),
+        )
+
+    def _anchor_endpoints(self, repo: Path, pair: PinnedPair,
+                          outcome: ResolveOutcome) -> None:
+        """Ensure both pinned endpoint commits exist in the shallow clone.
+
+        Appends one honest anchor fetch record per missing end (target first).
+        Already-present endpoints (the common case where pin == clone tips)
+        produce no record and no fetch.
+        """
+        presence: dict[str, dict[str, Any]] = {}
+        seq = len(outcome.fetch_log)
+        anchor_count = 0
+        for side, end in (("target", pair.target), ("source", pair.source)):
+            present = self._commit_present(end.sha, repo)
+            presence[side] = {"ref": end.ref, "sha": end.sha, "present_at_clone": present}
+            if present:
+                continue
+            seq += 1
+            record = self._fetch_anchor_record(repo, side, end.sha, seq)
+            outcome.fetch_log.append(record)
+            anchor_count += 1
+            presence[side]["anchor_fetch_seq"] = record.seq
+        outcome.pinning["endpoint_presence"] = presence
+        outcome.pinning["anchor_fetch_count"] = anchor_count
 
     # ------------------------------------------------------------- 基点核验
     def _git_merge_bases(self, repo: Path, a: str, b: str) -> list[str]:
@@ -532,25 +838,61 @@ class MergeBaseResolver:
     # ------------------------------------------------------------- 主流程
     def resolve(self, target_branch: str, source_branch: str, budget: int,
                 keep_workdir: bool = False) -> ResolveOutcome:
+        """Pin both branches at one same-instant state, then resolve."""
+        pair, pin_report = self.pin_pair(target_branch, source_branch)
+        return self.resolve_pair(pair, budget, keep_workdir, pin_report=pin_report)
+
+    def resolve_shas(self, target_branch: str, source_branch: str,
+                      target_sha: str, source_sha: str, budget: int,
+                      keep_workdir: bool = False) -> ResolveOutcome:
+        """Resolve an explicitly supplied pinned SHA pair (advanced/debug).
+
+        The SHAs are verified against the origin repository first; the rest of
+        the pipeline is identical to the branch-name path, including endpoint
+        anchoring when the clone's current tips have moved past them.
+        """
+        target_end = self._end_from_sha(target_branch, target_sha)
+        source_end = self._end_from_sha(source_branch, source_sha)
+        pair = PinnedPair(target=target_end, source=source_end)
+        pin_report: dict[str, Any] = {
+            "strategy": "caller-supplied full SHA pair (no branch re-resolution)",
+            "same_instant": None,
+            "pin_attempts": 1,
+            "max_attempts": 1,
+            "pin_wait_ms": 0,
+            "changed_observations": [],
+            "conflict": False,
+            "anchor_fetch_count": 0,
+            "endpoint_presence": {},
+        }
+        return self.resolve_pair(pair, budget, keep_workdir, pin_report=pin_report)
+
+    def resolve_pair(self, pair: PinnedPair, budget: int,
+                     keep_workdir: bool = False,
+                     pin_report: dict[str, Any] | None = None) -> ResolveOutcome:
+        """Run the shallow-clone resolution strictly for the pinned pair."""
         started = time.monotonic()
-        target_sha, target_subject = self.pin_branch(target_branch)
-        source_sha, source_subject = self.pin_branch(source_branch)
+        target = pair.target
+        source = pair.source
 
         outcome = ResolveOutcome(
             status="unverified",
-            target_ref=target_branch, source_ref=source_branch,
-            target_sha=target_sha, source_sha=source_sha,
-            target_subject=target_subject, source_subject=source_subject,
+            target_ref=target.ref, source_ref=source.ref,
+            target_sha=target.sha, source_sha=source.sha,
+            target_subject=target.subject, source_subject=source.subject,
             budget=max(0, int(budget)),
             target_layers=0, source_layers=0,
+            pinning=dict(pin_report or {}),
         )
 
         # Same endpoint on both sides: the tip itself is the trivial unique base.
-        if target_sha == source_sha:
+        # Because the pair is a same-moment pin, equal SHAs here genuinely mean
+        # the two branches point at one commit -> the empty diff is truthful.
+        if target.sha == source.sha:
             outcome.status = "verified"
-            outcome.merge_base_sha = target_sha
-            outcome.merge_base_subject = target_subject
-            outcome.all_merge_bases = [target_sha]
+            outcome.merge_base_sha = target.sha
+            outcome.merge_base_subject = target.subject
+            outcome.all_merge_bases = [target.sha]
             outcome.candidate_is_shallow_boundary = False
             outcome.python_crosscheck_match = True
             outcome.changed_files = []
@@ -567,12 +909,17 @@ class MergeBaseResolver:
             workdir.mkdir(parents=True, exist_ok=True)
             outcome.initial_clone = self._create_shallow_clone(clone_dir)
 
+            # Branches may have advanced after the pin: bring the exact pinned
+            # commits into the depth-1 clone before any parent read happens.
+            self._anchor_endpoints(clone_dir, pair, outcome)
+
             frontiers: dict[Side, list[str]] = {
-                "target": [target_sha],
-                "source": [source_sha],
+                "target": [target.sha],
+                "source": [source.sha],
             }
             layers: dict[Side, int] = {"target": 0, "source": 0}
-            seq = 0
+            # Sequence continues after any anchor records (anchors take 1..k).
+            seq = len(outcome.fetch_log)
 
             def side_at_root(side: Side) -> bool:
                 frontier = frontiers[side]
@@ -583,8 +930,8 @@ class MergeBaseResolver:
                 )
 
             def evaluate() -> dict[str, Any]:
-                candidates = self._git_merge_bases(clone_dir, target_sha, source_sha)
-                return self._verify(clone_dir, target_sha, source_sha, candidates)
+                candidates = self._git_merge_bases(clone_dir, target.sha, source.sha)
+                return self._verify(clone_dir, target.sha, source.sha, candidates)
 
             verification = evaluate()
             if verification["verified"]:
@@ -632,21 +979,46 @@ class MergeBaseResolver:
             outcome.blockers = verification["blockers"]
             outcome.status = "unverified"
             outcome.recommendation = RECOMMEND_FULL
+            anchor_n = outcome.pinning.get("anchor_fetch_count", 0)
+            anchor_note = (
+                f"另有 {anchor_n} 次固定端点锚定补取（不计入 {outcome.budget} 层额度）；"
+                if anchor_n else ""
+            )
             if outcome.budget == 0:
                 outcome.reason = (
-                    "加深额度为 0：服务仅创建了深度 1 的真实浅克隆，未进行任何补取；"
+                    "加深额度为 0：服务仅创建了深度 1 的真实浅克隆，未进行任何逐层补取；"
                     "深度 1 历史中两端没有可查实的唯一合并基点。"
+                    + anchor_note
                     + ("；".join(outcome.blockers) if outcome.blockers else "")
                 )
             else:
                 outcome.reason = (
                     f"两端合计 {outcome.budget} 层额度已用尽"
                     f"（目标端加深 {layers['target']} 层、提交侧加深 {layers['source']} 层，"
-                    f"实际补取 {outcome.supplemental_fetch_count} 次），"
+                    f"逐层补取 {sum(1 for r in outcome.fetch_log if r.phase == 'layer' and r.fetch_invoked)} 次"
+                    + (f"、端点锚定 {anchor_n} 次" if anchor_n else "")
+                    + f"、真实 fetch 共 {outcome.supplemental_fetch_count} 次），"
                     "仍不能查实唯一合并基点。"
                     + ("；".join(outcome.blockers) if outcome.blockers else "")
                     + " 浅历史下 git 可能漏报或给出截断边界上的候选，不能据此选测试。"
                 )
+            outcome.elapsed_ms = int((time.monotonic() - started) * 1000)
+            return outcome
+        except PinnedCommitMissingError as exc:
+            # The pinned original commit is gone from the origin (rewrite /
+            # prune): we cannot honor the SHA pair.  This is a business
+            # "cannot verify" outcome -> HTTP 200 + full-suite advice, not 502.
+            outcome.status = "unverified"
+            outcome.merge_base_sha = None
+            outcome.all_merge_bases = []
+            outcome.blockers = [str(exc)]
+            outcome.recommendation = RECOMMEND_FULL
+            outcome.reason = (
+                "受理时固定的原提交已无法从源库取得，不能按这对 SHA 完成查询；"
+                "请重新发起查询以固定成批更新后的最新分支状态，"
+                "或在源仓库保留原提交/执行完整克隆后重试。"
+                + str(exc)
+            )
             outcome.elapsed_ms = int((time.monotonic() - started) * 1000)
             return outcome
         finally:

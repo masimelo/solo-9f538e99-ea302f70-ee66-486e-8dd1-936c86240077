@@ -78,7 +78,8 @@
         "fetch_invoked": true,
         "added_commit_count": 1,
         "ok": true,
-        "detail": null
+        "detail": null,
+        "phase": "layer"
       },
       {
         "seq": 2,
@@ -93,7 +94,8 @@
         "fetch_invoked": true,
         "added_commit_count": 1,
         "ok": true,
-        "detail": null
+        "detail": null,
+        "phase": "layer"
       },
       {
         "seq": 3,
@@ -108,7 +110,8 @@
         "fetch_invoked": true,
         "added_commit_count": 1,
         "ok": true,
-        "detail": null
+        "detail": null,
+        "phase": "layer"
       },
       {
         "seq": 4,
@@ -123,7 +126,8 @@
         "fetch_invoked": true,
         "added_commit_count": 1,
         "ok": true,
-        "detail": null
+        "detail": null,
+        "phase": "layer"
       },
       {
         "seq": 5,
@@ -138,7 +142,8 @@
         "fetch_invoked": true,
         "added_commit_count": 1,
         "ok": true,
-        "detail": null
+        "detail": null,
+        "phase": "layer"
       },
       {
         "seq": 6,
@@ -154,7 +159,8 @@
         "fetch_invoked": true,
         "added_commit_count": 1,
         "ok": true,
-        "detail": null
+        "detail": null,
+        "phase": "layer"
       }
     ],
     "initial_clone": {
@@ -180,6 +186,28 @@
   "reason": null,
   "recommendation": "selective_test_selection",
   "recommendation_text": "可以只运行与 changed_files 相关的测试（已返回基点到提交侧的改动清单）。",
-  "elapsed_ms": 584,
-  "workdir": "/tmp/ci-mergebase-queries/q-f330a8c99135"
+  "elapsed_ms": 756,
+  "workdir": "/tmp/ci-mergebase-queries/q-84574f6157bf",
+  "pinning": {
+    "strategy": "single for-each-ref scan resolves both refs; accepted only after two consecutive identical snapshots",
+    "same_instant": true,
+    "pin_attempts": 2,
+    "max_attempts": 8,
+    "pin_wait_ms": 32,
+    "changed_observations": [],
+    "conflict": false,
+    "anchor_fetch_count": 0,
+    "endpoint_presence": {
+      "target": {
+        "ref": "main",
+        "sha": "3edbb04a9e4264aea677aac56dac382f78fb20c6",
+        "present_at_clone": true
+      },
+      "source": {
+        "ref": "feature/login",
+        "sha": "0dea05d769adf8caa7018cb35b51a7608f2258f8",
+        "present_at_clone": true
+      }
+    }
+  }
 }

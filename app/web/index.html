@@ -109,13 +109,18 @@ function render(d) {
       <div style="margin-top:8px"><b>建议：</b>${esc(d.recommendation_text)}</div>
     </div>`;
 
-  html += `<section class="card"><h2 style="margin:0 0 10px;font-size:16px">受理固定的两端提交</h2>
+  html += `<section class="card"><h2 style="margin:0 0 10px;font-size:16px">受理固定的两端提交（同一时刻 SHA 对）</h2>
     <div class="grid2">
       <div class="stat"><div class="k">目标端 ${esc(d.pinned.target.ref)}</div><div class="v" style="font-size:14px">${esc(d.pinned.target.short_sha)}</div><div class="muted">${esc(d.pinned.target.subject)}</div></div>
       <div class="stat"><div class="k">提交侧 ${esc(d.pinned.source.ref)}</div><div class="v" style="font-size:14px">${esc(d.pinned.source.short_sha)}</div><div class="muted">${esc(d.pinned.source.subject)}</div></div>
       <div class="stat"><div class="k">合并基点</div><div class="v" style="font-size:14px">${d.merge_base ? esc(d.merge_base.short_sha) : '—'}</div><div class="muted">${d.merge_base ? esc(d.merge_base.subject) : '未能查实'}</div></div>
       <div class="stat"><div class="k">耗时</div><div class="v">${d.elapsed_ms} ms</div><div class="muted">工作目录已自动清理</div></div>
-    </div></section>`;
+    </div>
+    ${d.pinning ? `<div class="muted" style="margin-top:8px">固定协议：${esc(d.pinning.strategy || '—')}；
+      快照确认轮次 <b>${d.pinning.pin_attempts ?? '—'}</b>${d.pinning.pin_wait_ms != null ? `（${d.pinning.pin_wait_ms} ms）` : ''}；
+      固定后推进的端点锚定补取 <b>${d.pinning.anchor_fetch_count ?? 0}</b> 次。
+      分支持续变动时接口返回 <code>503 branch_state_conflict</code>（retryable），请稍后重试。</div>` : ''}
+  </section>`;
 
   const dp = d.deepening;
   html += `<section class="card"><h2 style="margin:0 0 10px;font-size:16px">加深与补取账目</h2>
@@ -125,9 +130,10 @@ function render(d) {
       <div class="stat"><div class="k">提交侧加深层数</div><div class="v">${dp.source_layers}</div></div>
       <div class="stat"><div class="k">实际补取次数（fetch）</div><div class="v">${dp.supplemental_fetch_count}</div></div>
     </div>
-    <table><thead><tr><th>#</th><th>端</th><th>该端层</th><th>本层代提交</th><th>需补取</th><th>fetch</th><th>新增 commit</th></tr></thead><tbody>`;
+    <table><thead><tr><th>#</th><th>端</th><th>阶段/层</th><th>本代提交</th><th>需补取</th><th>fetch</th><th>新增 commit</th></tr></thead><tbody>`;
   for (const f of dp.fetch_log) {
-    html += `<tr><td>${f.seq}</td><td>${f.side === 'target' ? '目标' : '提交'}</td><td>${f.layer}</td>
+    const phaseLabel = f.phase === 'anchor' ? '锚定' : ('第 ' + f.layer + ' 层');
+    html += `<tr><td>${f.seq}</td><td>${f.side === 'target' ? '目标' : '提交'}</td><td>${phaseLabel}</td>
       <td><code>${f.generation_shas.map(s=>s.slice(0,8)).join(', ') || '∅'}</code></td>
       <td><code>${f.missing_shas.map(s=>s.slice(0,8)).join(', ') || '无'}</code></td>
       <td>${f.fetch_invoked ? '是' : '否'}</td><td>${f.added_commit_count}</td></tr>`;
@@ -167,8 +173,20 @@ document.getElementById('qform').addEventListener('submit', async (ev) => {
     const r = await fetch('/api/v1/resolve?' + params.toString());
     const d = await r.json();
     if (!r.ok) {
-      document.getElementById('result').innerHTML =
-        '<div class="banner bad"><h2>请求失败 ' + r.status + '</h2><pre>' + esc(JSON.stringify(d, null, 2)) + '</pre></div>';
+      const detail = (d && d.detail) || d || {};
+      const retryable = detail.retryable === true || r.status === 503 || r.status === 429;
+      if (retryable && r.status >= 500) {
+        document.getElementById('result').innerHTML =
+          '<div class="banner bad"><h2>分支状态持续变动（' + r.status + '，可重试）</h2>' +
+          '<div>' + esc(detail.message || '两端分支正被成批更新，未能取得同一时刻的 SHA 对。请稍候重试。') + '</div>' +
+          '<div style="margin-top:10px"><button type="button" id="retry-btn" style="height:34px;padding:0 18px">重试查询</button></div>' +
+          '<pre>' + esc(JSON.stringify(d, null, 2)) + '</pre></div>';
+        const rb = document.getElementById('retry-btn');
+        if (rb) rb.addEventListener('click', () => document.getElementById('qform').requestSubmit());
+      } else {
+        document.getElementById('result').innerHTML =
+          '<div class="banner bad"><h2>请求失败 ' + r.status + '</h2><pre>' + esc(JSON.stringify(d, null, 2)) + '</pre></div>';
+      }
     } else {
       render(d);
     }

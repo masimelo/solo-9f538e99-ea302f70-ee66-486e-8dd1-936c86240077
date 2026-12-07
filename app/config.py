@@ -27,6 +27,9 @@ class Settings:
     host: str = os.getenv("HOST", "0.0.0.0")
     port: int = int(os.getenv("PORT", "8000"))
     max_budget: int = int(os.getenv("MAX_DEEPEN_BUDGET", "100"))
+    # Same-moment pair pin protocol: bounded retries while batch updates land.
+    pin_max_attempts: int = int(os.getenv("PIN_MAX_ATTEMPTS", "8"))
+    pin_retry_base_ms: int = int(os.getenv("PIN_RETRY_BASE_MS", "25"))
 
 
 settings = Settings()

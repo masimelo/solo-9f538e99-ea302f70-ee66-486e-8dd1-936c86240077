@@ -39,7 +39,8 @@
         "fetch_invoked": true,
         "added_commit_count": 1,
         "ok": true,
-        "detail": null
+        "detail": null,
+        "phase": "layer"
       },
       {
         "seq": 2,
@@ -54,7 +55,8 @@
         "fetch_invoked": true,
         "added_commit_count": 1,
         "ok": true,
-        "detail": null
+        "detail": null,
+        "phase": "layer"
       },
       {
         "seq": 3,
@@ -69,7 +71,8 @@
         "fetch_invoked": true,
         "added_commit_count": 1,
         "ok": true,
-        "detail": null
+        "detail": null,
+        "phase": "layer"
       },
       {
         "seq": 4,
@@ -84,7 +87,8 @@
         "fetch_invoked": true,
         "added_commit_count": 1,
         "ok": true,
-        "detail": null
+        "detail": null,
+        "phase": "layer"
       },
       {
         "seq": 5,
@@ -99,7 +103,8 @@
         "fetch_invoked": true,
         "added_commit_count": 1,
         "ok": true,
-        "detail": null
+        "detail": null,
+        "phase": "layer"
       }
     ],
     "initial_clone": {
@@ -122,9 +127,31 @@
       "git merge-base --all 未返回共同祖先：当前浅历史仍在两端分叉点之前被截断，真正的合并基点尚未进入本地对象库。"
     ]
   },
-  "reason": "两端合计 5 层额度已用尽（目标端加深 3 层、提交侧加深 2 层，实际补取 5 次），仍不能查实唯一合并基点。git merge-base --all 未返回共同祖先：当前浅历史仍在两端分叉点之前被截断，真正的合并基点尚未进入本地对象库。 浅历史下 git 可能漏报或给出截断边界上的候选，不能据此选测试。",
+  "reason": "两端合计 5 层额度已用尽（目标端加深 3 层、提交侧加深 2 层，逐层补取 5 次、真实 fetch 共 5 次），仍不能查实唯一合并基点。git merge-base --all 未返回共同祖先：当前浅历史仍在两端分叉点之前被截断，真正的合并基点尚未进入本地对象库。 浅历史下 git 可能漏报或给出截断边界上的候选，不能据此选测试。",
   "recommendation": "run_full_test_suite",
   "recommendation_text": "建议对本次改动运行全量测试；也可提高 deepen 层数后重试，或对样例仓库执行完整克隆。",
-  "elapsed_ms": 399,
-  "workdir": "/tmp/ci-mergebase-queries/q-99303150c176"
+  "elapsed_ms": 552,
+  "workdir": "/tmp/ci-mergebase-queries/q-ee42c8ff17ce",
+  "pinning": {
+    "strategy": "single for-each-ref scan resolves both refs; accepted only after two consecutive identical snapshots",
+    "same_instant": true,
+    "pin_attempts": 2,
+    "max_attempts": 8,
+    "pin_wait_ms": 33,
+    "changed_observations": [],
+    "conflict": false,
+    "anchor_fetch_count": 0,
+    "endpoint_presence": {
+      "target": {
+        "ref": "main",
+        "sha": "3edbb04a9e4264aea677aac56dac382f78fb20c6",
+        "present_at_clone": true
+      },
+      "source": {
+        "ref": "feature/login",
+        "sha": "0dea05d769adf8caa7018cb35b51a7608f2258f8",
+        "present_at_clone": true
+      }
+    }
+  }
 }

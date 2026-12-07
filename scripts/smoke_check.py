@@ -103,6 +103,18 @@ def main() -> int:
           d6.get("verification", {}).get("python_crosscheck_match") is True)
     check("budget=6 base not a shallow boundary",
           d6.get("verification", {}).get("candidate_is_shallow_boundary") is False)
+    check("budget=6 carries same-moment pinning report",
+          isinstance(d6.get("pinning"), dict)
+          and d6["pinning"].get("same_instant") is True
+          and d6["pinning"].get("pin_attempts", 0) >= 2,
+          str(d6.get("pinning"))[:300])
+    phases = {f.get("phase", "layer") for f in dp6.get("fetch_log", [])}
+    check("fetch log carries phase; static repo is all layer records",
+          phases <= {"anchor", "layer"} and phases == {"layer"}, str(phases))
+    check("static canonical repo needs no endpoint anchors",
+          d6.get("pinning", {}).get("anchor_fetch_count") == 0
+          and all(f.get("phase") != "anchor" for f in dp6.get("fetch_log", [])),
+          str(d6.get("pinning", {}).get("anchor_fetch_count")))
     files = {f["path"]: f["status"] for f in d6.get("changed_files", [])}
     expected = {
         "app/routers/__init__.py": "added",
@@ -135,6 +147,24 @@ def main() -> int:
         post_status, post_d = exc.code, json.loads(exc.read().decode())
     check("POST /resolve verified", post_status == 200 and post_d.get("status") == "verified",
           str(post_d)[:300])
+
+    # Optional explicit pinned SHA pair (same SHAs as the current tips here):
+    # the service must honor the pair and keep the 6-layer accounting.
+    sha_by_name = {b["name"]: b["sha"] for b in branches if isinstance(b, dict)}
+    if "main" in sha_by_name and "feature/login" in sha_by_name:
+        sha_path = (
+            "/api/v1/resolve?target_branch=main&source_branch=feature/login&budget=6"
+            f"&target_sha={sha_by_name['main']}&source_sha={sha_by_name['feature/login']}"
+        )
+        status, dsha = get(sha_path)
+        check("GET explicit pinned SHA pair verified with 6 fetches",
+              status == 200 and dsha.get("status") == "verified"
+              and dsha.get("deepening", {}).get("supplemental_fetch_count") == 6
+              and dsha.get("pinned", {}).get("target", {}).get("sha") == sha_by_name["main"],
+              str(dsha)[:300])
+
+    status, _ = get("/api/v1/resolve?target_sha=" + "a" * 40)
+    check("single SHA override without the other -> 422", status == 422, str(status))
 
     status, err = get("/api/v1/resolve?target_branch=main&source_branch=ghost&budget=6")
     check("unknown branch -> 404", status == 404 and err.get("detail", {}).get("error") == "unknown_branch",
